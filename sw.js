@@ -1,13 +1,12 @@
 // Route Optimizer — Service Worker
-// Enables PWA installability; caches the app shell for offline use.
+// Enables PWA installability. Pages are fetched from the network first, so updates
+// to index.html show up right away; the cache is only a fallback when offline.
 
-const CACHE = 'route-optimizer-v1';
+const CACHE = 'route-optimizer-v2';
 const SHELL = [
   './',
   './index.html',
   './manifest.json',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
 ];
 
 self.addEventListener('install', e => {
@@ -25,17 +24,25 @@ self.addEventListener('activate', e => {
 });
 
 self.addEventListener('fetch', e => {
-  // Network-first for API calls, cache-first for shell assets
-  const url = new URL(e.request.url);
-  const isAPI = url.hostname.includes('openrouteservice') ||
-                url.hostname.includes('nominatim') ||
-                url.hostname.includes('googleapis') ||
-                url.hostname.includes('maptiler');
-  if (isAPI) {
-    e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
-  } else {
-    e.respondWith(
-      caches.match(e.request).then(cached => cached || fetch(e.request))
-    );
-  }
+  const req = e.request;
+  if (req.method !== 'GET') return;
+
+  const url = new URL(req.url);
+
+  // Only handle this site's own files. Everything else (routing, geocoding,
+  // Gemini, map tiles, Leaflet) goes straight to the network, untouched.
+  if (url.origin !== self.location.origin) return;
+
+  // Network first, fall back to cache when offline.
+  e.respondWith(
+    fetch(req)
+      .then(res => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then(c => c.put(req, copy));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req).then(hit => hit || caches.match('./index.html')))
+  );
 });
