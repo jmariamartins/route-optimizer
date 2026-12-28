@@ -173,6 +173,14 @@
     }
     .stop-name { font-size: 11px; font-weight: 600; line-height: 1.3; }
     .stop-meta { font-size: 10px; color: #64748b; }
+    .stop-info { flex: 1; min-width: 0; }
+    .move-select {
+      flex-shrink: 0; margin-left: auto; max-width: 74px;
+      font-size: 10px; color: #475569; background: #f8fafc;
+      border: 1px solid #cbd5e1; border-radius: 4px; padding: 1px 2px;
+      cursor: pointer;
+    }
+    .move-select:disabled { opacity: 0.5; cursor: wait; }
     .leg {
       display: flex; align-items: center; gap: 4px;
       padding: 2px 0 2px 24px; font-size: 11px; color: #475569; font-weight: 500;
@@ -358,6 +366,7 @@
       .print-title { display: block !important; font-size: 18px; font-weight: 700; margin-bottom: 2px; color: #0f172a; }
       .print-subtitle { display: block !important; font-size: 11px; color: #64748b; margin-bottom: 16px; }
       .leg { cursor: default; }
+      .move-select { display: none !important; }
       .empty-panel { display: none; }
     }
     #print-map-svg { display: none; }
@@ -523,6 +532,7 @@ const state = {
   restTimes: {},
   transportSegments: {},
   isGenerating: false,
+  movingStop: false,
   geminiLoading: false,
   fallbackWarning: null,
   pendingMapClick: null,
@@ -1085,6 +1095,62 @@ function toggleTransport(gi, segId) {
   renderRouteCards();
 }
 
+// ─── Move a stop to another route ────────────────
+// Takes one stop out of its route and puts it into another one, at the position
+// that adds the least extra distance. Only the two affected routes are re-fetched.
+// If anything fails, nothing is changed.
+
+async function buildGroupFromPoints(points) {
+  const waypoints = [state.hotelPoint, ...points, state.hotelPoint];
+  const segments = await fetchWalkingRoute(waypoints); // throws on failure
+  const totalDist = segments.reduce((s, seg) => s + seg.distance / 1000, 0);
+  const totalRest = points.reduce((s, p) => s + (state.restTimes[p.id] ?? p.restTime ?? 5), 0);
+  const group = { points, distance: totalDist, walkingDistance: totalDist, restTime: totalRest, segments };
+  group.walkingDistance = recalcWalking(group, state.hotelPoint);
+  return group;
+}
+
+async function moveStop(fromGi, pointId, toValue) {
+  const toGi = parseInt(toValue, 10);
+  if (state.movingStop || isNaN(toGi) || toGi === fromGi) { renderRouteCards(); return; }
+  const from = state.groups[fromGi], to = state.groups[toGi];
+  if (!from || !to || !state.hotelPoint) { renderRouteCards(); return; }
+  const point = from.points.find(p => p.id === pointId);
+  if (!point) { renderRouteCards(); return; }
+
+  // Cheapest place to insert the stop in the target route (straight-line estimate)
+  const path = [state.hotelPoint, ...to.points, state.hotelPoint];
+  let bestIdx = 0, bestAdd = Infinity;
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i].coordinates, b = path[i + 1].coordinates, c = point.coordinates;
+    const add = haversine(a, c) + haversine(c, b) - haversine(a, b);
+    if (add < bestAdd) { bestAdd = add; bestIdx = i; }
+  }
+  const newToPoints = [...to.points];
+  newToPoints.splice(bestIdx, 0, point);
+  const newFromPoints = from.points.filter(p => p.id !== pointId);
+
+  state.movingStop = true;
+  document.querySelectorAll('.move-select').forEach(s => { s.disabled = true; });
+  showToast('Moving stop…', 'info');
+  try {
+    const [newTo, newFrom] = await Promise.all([
+      buildGroupFromPoints(newToPoints),
+      newFromPoints.length ? buildGroupFromPoints(newFromPoints) : Promise.resolve(null),
+    ]);
+    state.groups[toGi] = newTo;
+    if (newFrom) state.groups[fromGi] = newFrom;
+    else state.groups.splice(fromGi, 1); // the source route is now empty: remove it
+    showToast(`Moved "${point.name}" to the new route ✓`, 'success');
+  } catch (err) {
+    showToast('Could not move the stop: ' + err.message, 'error');
+  } finally {
+    state.movingStop = false;
+  }
+  renderMap();
+  renderRouteCards();
+}
+
 // ─── Pending map click ───────────────────────────
 
 function renderPendingClick() {
@@ -1204,10 +1270,14 @@ return `
   </div>
         <div class="route-stop">
           <div class="stop-number" style="background:${color}">${pi + 1}</div>
-          <div>
+          <div class="stop-info">
             <div class="stop-name">${point.name}</div>
             <div class="stop-meta">${point.category || 'Attraction'} · ${state.restTimes[point.id] ?? point.restTime ?? 5} min</div>
           </div>
+          ${state.groups.length > 1 ? `<select class="move-select" title="Move this stop to another route" onchange="moveStop(${gi},'${point.id}',this.value)">
+            <option value="" selected disabled>Move to…</option>
+            ${state.groups.map((_, gj) => gj === gi ? '' : `<option value="${gj}">Route ${gj + 1}</option>`).join('')}
+          </select>` : ''}
         </div>`;
     }).join('');
 
