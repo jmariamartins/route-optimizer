@@ -181,6 +181,15 @@
       cursor: pointer;
     }
     .move-select:disabled { opacity: 0.5; cursor: wait; }
+    .move-btns { display: flex; flex-direction: column; gap: 1px; flex-shrink: 0; margin-left: auto; }
+    .move-btns + .move-select { margin-left: 0; }
+    .move-btn {
+      width: 18px; height: 11px; padding: 0; line-height: 1;
+      font-size: 7px; color: #475569; background: #f8fafc;
+      border: 1px solid #cbd5e1; border-radius: 3px; cursor: pointer;
+    }
+    .move-btn:hover:not(:disabled) { background: #e2e8f0; }
+    .move-btn:disabled { opacity: 0.3; cursor: default; }
     .leg {
       display: flex; align-items: center; gap: 4px;
       padding: 2px 0 2px 24px; font-size: 11px; color: #475569; font-weight: 500;
@@ -366,7 +375,7 @@
       .print-title { display: block !important; font-size: 18px; font-weight: 700; margin-bottom: 2px; color: #0f172a; }
       .print-subtitle { display: block !important; font-size: 11px; color: #64748b; margin-bottom: 16px; }
       .leg { cursor: default; }
-      .move-select { display: none !important; }
+      .move-select, .move-btns { display: none !important; }
       .empty-panel { display: none; }
     }
     #print-map-svg { display: none; }
@@ -1131,7 +1140,7 @@ async function moveStop(fromGi, pointId, toValue) {
   const newFromPoints = from.points.filter(p => p.id !== pointId);
 
   state.movingStop = true;
-  document.querySelectorAll('.move-select').forEach(s => { s.disabled = true; });
+  document.querySelectorAll('.move-select, .move-btn').forEach(s => { s.disabled = true; });
   showToast('Moving stop…', 'info');
   try {
     const [newTo, newFrom] = await Promise.all([
@@ -1144,6 +1153,31 @@ async function moveStop(fromGi, pointId, toValue) {
     showToast(`Moved "${point.name}" to the new route ✓`, 'success');
   } catch (err) {
     showToast('Could not move the stop: ' + err.message, 'error');
+  } finally {
+    state.movingStop = false;
+  }
+  renderMap();
+  renderRouteCards();
+}
+
+// Swap a stop with its neighbour inside the same route (dir = -1 up, +1 down).
+// Only that route is re-fetched. If anything fails, nothing is changed.
+async function reorderStop(gi, pi, dir) {
+  if (state.movingStop) return;
+  const group = state.groups[gi];
+  const ni = pi + dir;
+  if (!group || !state.hotelPoint || ni < 0 || ni >= group.points.length) return;
+  const pts = [...group.points];
+  [pts[pi], pts[ni]] = [pts[ni], pts[pi]];
+
+  state.movingStop = true;
+  document.querySelectorAll('.move-select, .move-btn').forEach(s => { s.disabled = true; });
+  showToast('Reordering…', 'info');
+  try {
+    state.groups[gi] = await buildGroupFromPoints(pts);
+    showToast('Order updated ✓', 'success');
+  } catch (err) {
+    showToast('Could not reorder: ' + err.message, 'error');
   } finally {
     state.movingStop = false;
   }
@@ -1274,6 +1308,10 @@ return `
             <div class="stop-name">${point.name}</div>
             <div class="stop-meta">${point.category || 'Attraction'} · ${state.restTimes[point.id] ?? point.restTime ?? 5} min</div>
           </div>
+          ${group.points.length > 1 ? `<span class="move-btns">
+            <button class="move-btn" title="Move up" ${pi === 0 ? 'disabled' : ''} onclick="reorderStop(${gi},${pi},-1)">▲</button>
+            <button class="move-btn" title="Move down" ${pi === group.points.length - 1 ? 'disabled' : ''} onclick="reorderStop(${gi},${pi},1)">▼</button>
+          </span>` : ''}
           ${state.groups.length > 1 ? `<select class="move-select" title="Move this stop to another route" onchange="moveStop(${gi},'${point.id}',this.value)">
             <option value="" selected disabled>Move to…</option>
             ${state.groups.map((_, gj) => gj === gi ? '' : `<option value="${gj}">Route ${gj + 1}</option>`).join('')}
